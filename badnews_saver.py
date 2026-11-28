@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import html
 import json
+import random
 import os
 import re
 import shutil
@@ -359,6 +360,60 @@ async def tg_check() -> None:
         await client.get_me()
 
 
+async def fast_upload(client, path: Path, workers: int = 8):
+    """Upload a file to Telegram with several 512 KB parts in flight at once.
+
+    Telethon's own upload waits for every part before sending the next one, which
+    gave ~1 MB/s from GitHub and once hung forever. Every part here has its own
+    time limit and retries.
+    """
+    from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartRequest
+    from telethon.tl.types import InputFile, InputFileBig
+
+    part_size = 512 * 1024
+    size = path.stat().st_size
+    total = max(1, (size + part_size - 1) // part_size)
+    big = size > 10 * 1024 * 1024
+    file_id = random.getrandbits(63)
+    sem = asyncio.Semaphore(workers)
+    done = 0
+    started = time.time()
+
+    async def send(i: int, data: bytes):
+        nonlocal done
+        try:
+            for attempt in range(6):
+                req = (SaveBigFilePartRequest(file_id, i, total, data) if big
+                       else SaveFilePartRequest(file_id, i, data))
+                try:
+                    if await asyncio.wait_for(client(req), timeout=90):
+                        done += 1
+                        if done % 200 == 0:
+                            mb = done * part_size / 1024 ** 2
+                            log(f"   upload {done}/{total} parts, {mb / (time.time() - started):.1f} MB/s")
+                        return
+                except Exception as e:
+                    wait = getattr(e, "seconds", 0) or 3 * (attempt + 1)  # FloodWait gives .seconds
+                    log(f"   part {i} retry {attempt + 1}: {type(e).__name__}")
+                    await asyncio.sleep(min(wait, 120))
+            raise RuntimeError(f"Telegram upload part {i} failed 6 times")
+        finally:
+            sem.release()
+
+    tasks = []
+    with path.open("rb") as f:
+        for i in range(total):
+            await sem.acquire()
+            if any(t.done() and t.exception() for t in tasks):
+                sem.release()
+                break
+            tasks.append(asyncio.create_task(send(i, f.read(part_size))))
+    await asyncio.gather(*tasks)
+    log(f"   uploaded {size / 1024 ** 2:.0f} MB in {time.time() - started:.0f}s")
+    name = path.name if path.suffix else "video.mp4"
+    return InputFileBig(file_id, total, name) if big else InputFile(file_id, total, name, "")
+
+
 async def tg_send_video(video: Path, title: str, thumb: Path | None, meta: dict,
                         dropbox_url: str | None) -> None:
     from telethon.tl.types import DocumentAttributeVideo
@@ -372,15 +427,16 @@ async def tg_send_video(video: Path, title: str, thumb: Path | None, meta: dict,
             text += f": {dropbox_url})" if dropbox_url else ")"
             await client.send_message("me", text[:4096])
             return
-        await client.send_file(
-            "me", str(video),
+        uploaded = await fast_upload(client, video)
+        await asyncio.wait_for(client.send_file(
+            "me", uploaded,
             caption=title[:1024],
+            mime_type="video/mp4",
             thumb=str(thumb) if thumb else None,
             supports_streaming=True,
             attributes=[DocumentAttributeVideo(duration=meta["duration"], w=meta["w"], h=meta["h"],
                                                supports_streaming=True)],
-            part_size_kb=512,
-        )
+        ), timeout=600)
 
 
 async def tg_notify(text: str) -> None:
@@ -473,6 +529,9 @@ def cmd_process() -> None:
         save_state(state)
         log(f"TELEGRAM CONFIG ERROR: {e}")
         sys.exit(3)
+    for it in state["items"].values():
+        if it.get("status") == "failed" and "unpack requires" in it.get("error", ""):
+            it["tries"] = 0  # failures caused by the broken TG_SESSION secret, not by the clip
     for entry in todo:
         item = state["items"].setdefault(entry["id"], {})
         item.update({"title": entry["title"], "entry": entry})
