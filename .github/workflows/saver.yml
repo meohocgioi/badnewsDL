@@ -43,7 +43,10 @@ jobs:
 
       - name: Install ffmpeg
         if: steps.scan.outputs.has_work == 'true'
-        uses: FedericoCarboni/setup-ffmpeg@v3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+          ffmpeg -version | head -1
 
       - name: Download -> Dropbox -> Telegram
         if: steps.scan.outputs.has_work == 'true'
