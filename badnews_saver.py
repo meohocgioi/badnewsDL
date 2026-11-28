@@ -186,8 +186,16 @@ def download_video(entry: dict, workdir: Path) -> Path:
         # no bad.news Referer: video.twimg.com answers 403 to it
         "http_headers": {"User-Agent": UA},
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([entry["source"]])
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([entry["source"]])
+    except Exception as e:  # fallback: let ffmpeg read the playlist directly
+        log(f"[{tag(entry)}] yt-dlp failed ({str(e)[:120]}), trying ffmpeg")
+        for f in workdir.glob("video*"):
+            f.unlink()
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-user_agent", UA,
+                        "-i", entry["source"], "-c", "copy", "-bsf:a", "aac_adtstoasc",
+                        "-movflags", "+faststart", str(workdir / "video.mp4")], check=True)
     files = sorted(workdir.glob("video.*"), key=lambda p: p.stat().st_size, reverse=True)
     files = [f for f in files if f.suffix in (".mp4", ".mkv", ".webm", ".mov")]
     if not files:
@@ -319,12 +327,36 @@ def dropbox_link(dbx, path: str) -> str | None:
 
 
 # --------------------------------------------------------------------------- Telegram
-def tg_client():
-    from telethon import TelegramClient
-    from telethon.sessions import StringSession
+class TelegramConfigError(Exception):
+    """TG_* secrets are wrong or the login was revoked - not the clip's fault."""
 
-    return TelegramClient(StringSession(os.environ["TG_SESSION"]),
-                          int(os.environ["TG_API_ID"]), os.environ["TG_API_HASH"])
+
+class tg_client:
+    """`async with tg_client() as client` - connects WITHOUT ever asking for a login."""
+
+    async def __aenter__(self):
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+
+        try:
+            session = StringSession((os.environ.get("TG_SESSION") or "").strip())
+            self.client = TelegramClient(session, int(os.environ["TG_API_ID"].strip()),
+                                         os.environ["TG_API_HASH"].strip())
+        except Exception as e:
+            raise TelegramConfigError(f"TG_SESSION/TG_API_ID/TG_API_HASH không hợp lệ ({type(e).__name__})")
+        await self.client.connect()
+        if not await self.client.is_user_authorized():
+            await self.client.disconnect()
+            raise TelegramConfigError("phiên đăng nhập Telegram đã hết hiệu lực (bị đăng xuất?)")
+        return self.client
+
+    async def __aexit__(self, *exc):
+        await self.client.disconnect()
+
+
+async def tg_check() -> None:
+    async with tg_client() as client:
+        await client.get_me()
 
 
 async def tg_send_video(video: Path, title: str, thumb: Path | None, meta: dict,
@@ -431,6 +463,16 @@ def cmd_process() -> None:
     if not todo:
         return
     dbx = dbx_client()
+    try:
+        asyncio.run(tg_check())
+    except TelegramConfigError as e:
+        # stop before touching any clip: a wrong secret must not use up the clips' retries
+        for it in state["items"].values():
+            if it.get("status") == "failed" and "unpack requires" in it.get("error", ""):
+                it["tries"] = 0  # earlier failures caused by the bad TG_SESSION secret
+        save_state(state)
+        log(f"TELEGRAM CONFIG ERROR: {e}")
+        sys.exit(3)
     for entry in todo:
         item = state["items"].setdefault(entry["id"], {})
         item.update({"title": entry["title"], "entry": entry})
