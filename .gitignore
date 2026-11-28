@@ -1,0 +1,4 @@
+.queue.json
+github_secrets.txt
+*.session
+__pycache__/

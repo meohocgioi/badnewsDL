@@ -1,0 +1,62 @@
+name: bad.news saver
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # every 15 minutes (GitHub may delay a few minutes)
+  workflow_dispatch:          # "Run workflow" button = scan right now
+
+permissions:
+  contents: read
+  actions: write              # keep-alive: stop GitHub disabling the schedule
+
+concurrency:
+  group: badnews-saver
+  cancel-in-progress: false
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      BADNEWS_USER: ${{ secrets.BADNEWS_USER }}
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+      TG_SESSION: ${{ secrets.TG_SESSION }}
+      DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+      DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+      DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+      DROPBOX_FOLDER: ${{ vars.DROPBOX_FOLDER }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Scan liked page
+        id: scan
+        run: |
+          pip install -q -r requirements-scan.txt
+          python badnews_saver.py scan
+
+      - name: Install ffmpeg
+        if: steps.scan.outputs.has_work == 'true'
+        uses: FedericoCarboni/setup-ffmpeg@v3
+
+      - name: Download -> Dropbox -> Telegram
+        if: steps.scan.outputs.has_work == 'true'
+        run: |
+          pip install -q -r requirements.txt
+          python badnews_saver.py process
+
+      - name: Keep schedule alive
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub turns off schedules after 60 days without repo activity; re-enable once a day
+          if [ "$(date -u +%H%M)" -lt 0015 ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/saver.yml/enable" || true
+          fi
