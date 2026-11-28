@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -35,6 +36,9 @@ MAX_PAGES = int(os.environ.get("MAX_PAGES", "5"))
 MAX_TRIES = 3
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]")
 
 
 class Blocked(Exception):
@@ -68,11 +72,38 @@ def load_state() -> dict:
         raise
 
 
+STATUS_TEXT = {"done": "saved", "failed": "failed", "duplicate": "duplicate (already saved)",
+               "skipped": "no video"}
+
+
+def build_log_csv(state: dict) -> bytes:
+    """Readable history of every clip the tool has seen (open with Excel)."""
+    import csv
+    import io
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Saved at (VN time)", "Posted on bad.news", "English title", "Original title",
+                "Status", "bad.news link", "Dropbox folder"])
+    rows = sorted(state["items"].items(), key=lambda kv: (kv[1].get("saved_at", ""), kv[0]), reverse=True)
+    for tid, it in rows:
+        w.writerow([it.get("saved_at", ""), it.get("posted", ""), it.get("title_en", ""), it.get("title", ""),
+                    STATUS_TEXT.get(it.get("status"), it.get("status", "")), f"https://bad.news/t/{tid}",
+                    it.get("folder", "")])
+    return buf.getvalue().encode("utf-8-sig")
+
+
 def save_state(state: dict) -> None:
     from dropbox.files import WriteMode
 
+    csv_bytes = build_log_csv(state)
+    csv_hash = hashlib.sha1(csv_bytes).hexdigest()
+    csv_changed = csv_hash != state.get("csv_hash")
+    state["csv_hash"] = csv_hash
     data = json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8")
     dbx_client().files_upload(data, state_path(), mode=WriteMode.overwrite, mute=True)
+    if csv_changed:
+        dbx_client().files_upload(csv_bytes, f"{dropbox_base()}/log.csv", mode=WriteMode.overwrite, mute=True)
 
 
 def log(msg: str) -> None:
@@ -105,15 +136,30 @@ def parse_liked_page(page_html: str) -> list[dict]:
         if not tid:
             continue
         title = " ".join(html.unescape(title_a.get_text(" ", strip=True)).split()) if title_a else ""
+        t = entry.select_one("time[datetime]")
+        posted = (t.get("datetime") or "").strip()[:10] if t else ""
+        source = video.get("data-source") if video else None
         out.append({
             "id": tid,
             "title": title or f"bad.news {tid}",
-            "source": video.get("data-source") if video else None,
+            "source": source,
+            "video_key": video_key(source),
+            "posted": posted if re.fullmatch(r"\d{4}-\d{2}-\d{2}", posted) else "",
             "type": video.get("data-type") if video else None,
             "poster": (video.get("data-poster") or video.get("poster")) if video else None,
             "page": f"https://bad.news/t/{tid}",
         })
     return out
+
+
+def video_key(source: str | None) -> str | None:
+    """Id of the original video (e.g. the Twitter video id) - same video posted twice = same key."""
+    if not source:
+        return None
+    m = re.search(r"/(?:amplify_video|ext_tw_video|tweet_video)/(\d+)", source)
+    if m:
+        return "tw:" + m.group(1)
+    return "url:" + source.split("?")[0]
 
 
 def fetch_html(url: str) -> str:
@@ -160,6 +206,42 @@ def scan(state: dict) -> list[dict]:
             seen.add(e["id"])
             ordered.append(e)
     return ordered
+
+
+# --------------------------------------------------------------------------- titles
+def translate_en(text: str) -> str:
+    """Translate a title to English (Google Translate, no key). Raises if it can't."""
+    from curl_cffi import requests as creq
+
+    if not CJK.search(text):
+        return text
+    last = None
+    for attempt in range(4):
+        try:
+            r = creq.get("https://translate.googleapis.com/translate_a/single",
+                         params={"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": text},
+                         impersonate="chrome", timeout=20)
+            r.raise_for_status()
+            out = "".join(seg[0] for seg in r.json()[0] if seg and seg[0])
+            out = unicodedata.normalize("NFKC", out).replace("【", "[").replace("】", "]")
+            out = CJK.sub("", out)  # anything Google left untranslated
+            out = " ".join(out.split())
+            if out:
+                return out
+            last = "empty translation"
+        except Exception as e:
+            last = e
+        time.sleep(3 * (attempt + 1))
+    raise RuntimeError(f"translation failed: {last}")
+
+
+def display_title(entry: dict, item: dict) -> str:
+    """English title + ' - YYYY-MM-DD' (date the clip was posted on bad.news). Cached in state."""
+    if not item.get("display"):
+        en = translate_en(entry["title"])
+        item["title_en"] = en
+        item["display"] = f"{en} - {entry['posted']}" if entry.get("posted") else en
+    return item["display"]
 
 
 # --------------------------------------------------------------------------- media
@@ -309,7 +391,7 @@ def choose_folder(dbx, entry: dict, item: dict) -> str:
     if item.get("folder"):
         return item["folder"]
     base = dropbox_base()
-    name = safe_name(entry["title"], f"badnews_{entry['id']}")
+    name = safe_name(item["display"], f"badnews_{entry['id']}")
     folder = f"{base}/{name}"
     if dropbox_exists(dbx, folder):  # another clip with the same title
         folder = f"{base}/{name} [{entry['id']}]"
@@ -415,7 +497,7 @@ async def fast_upload(client, path: Path, workers: int = 8):
 
 
 async def tg_send_video(video: Path, title: str, thumb: Path | None, meta: dict,
-                        dropbox_url: str | None) -> None:
+                        dropbox_url: str | None) -> int | None:
     from telethon.tl.types import DocumentAttributeVideo
 
     async with tg_client() as client:
@@ -425,10 +507,10 @@ async def tg_send_video(video: Path, title: str, thumb: Path | None, meta: dict,
             gb = video.stat().st_size / 1024 ** 3
             text = f"{title}\n\n(Clip {gb:.2f} GB vượt giới hạn upload Telegram — đã lưu trên Dropbox"
             text += f": {dropbox_url})" if dropbox_url else ")"
-            await client.send_message("me", text[:4096])
-            return
+            msg = await client.send_message("me", text[:4096])
+            return msg.id
         uploaded = await fast_upload(client, video)
-        await asyncio.wait_for(client.send_file(
+        msg = await asyncio.wait_for(client.send_file(
             "me", uploaded,
             caption=title[:1024],
             mime_type="video/mp4",
@@ -437,6 +519,7 @@ async def tg_send_video(video: Path, title: str, thumb: Path | None, meta: dict,
             attributes=[DocumentAttributeVideo(duration=meta["duration"], w=meta["w"], h=meta["h"],
                                                supports_streaming=True)],
         ), timeout=600)
+        return msg.id
 
 
 async def tg_notify(text: str) -> None:
@@ -447,8 +530,78 @@ async def tg_notify(text: str) -> None:
         log(f"telegram notify failed: {e}")
 
 
+async def tg_recaption(items: dict, renames: dict) -> int:
+    """Find the old Saved Messages videos by their old caption and replace it with the new title."""
+    want = {old.strip()[:1024]: tid for tid, (old, _) in renames.items()}
+    fixed = 0
+    async with tg_client() as client:
+        async for msg in client.iter_messages("me", limit=2000):
+            tid = want.get((msg.message or "").strip()) if msg.media else None
+            if tid and not items[tid].get("tg_msg_id"):
+                await client.edit_message("me", msg.id, renames[tid][1][:1024])
+                items[tid]["tg_msg_id"] = msg.id
+                fixed += 1
+    return fixed
+
+
+def migrate_old_titles(state: dict) -> None:
+    """One time: clips saved before English titles existed get renamed in Dropbox and Telegram."""
+    import dropbox
+
+    todo = {tid: it for tid, it in state["items"].items() if it.get("status") == "done" and not it.get("display")}
+    info: dict = {}
+    for page in range(1, MAX_PAGES + 1):
+        entries = parse_liked_page(fetch_html(LIKED_URL if page == 1 else f"{LIKED_URL}/page-{page}"))
+        info.update({e["id"]: e for e in entries})
+        if not entries or all(t in info for t in todo):
+            break
+    dbx = dbx_client()
+    renames = {}
+    for tid, it in todo.items():
+        e = info.get(tid)
+        if not e:  # unliked since then: read its own page
+            try:
+                e = next((x for x in parse_liked_page(fetch_html(f"https://bad.news/t/{tid}")) if x["id"] == tid), None)
+            except Exception:
+                e = None
+        e = e or {"id": tid, "title": it["title"], "posted": ""}
+        try:
+            new = display_title(e, it)
+        except Exception as ex:
+            log(f"[{tag(e)}] rename postponed: {ex}")
+            continue
+        it["posted"] = e.get("posted", "")
+        if e.get("video_key"):
+            state.setdefault("videos", {})[e["video_key"]] = tid
+        old_folder = it.get("folder")
+        if old_folder:
+            base, old_name = old_folder.rsplit("/", 1)
+            name = safe_name(new, f"badnews_{tid}")
+            new_folder = f"{base}/{name}"
+            if new_folder != old_folder:
+                if dropbox_exists(dbx, new_folder):
+                    new_folder = f"{base}/{name} [{tid}]"
+                try:
+                    dbx.files_move_v2(old_folder, new_folder)
+                    it["folder"] = new_folder
+                    new_name = new_folder.rsplit("/", 1)[1]
+                    dbx.files_move_v2(f"{new_folder}/{old_name}.mp4", f"{new_folder}/{new_name}.mp4")
+                except dropbox.exceptions.ApiError as ex:
+                    log(f"[{tag(e)}] Dropbox rename problem: {type(ex).__name__}")
+        renames[tid] = (it["title"], new)
+        save_state(state)
+    if renames:
+        try:
+            fixed = asyncio.run(tg_recaption(state["items"], renames))
+            log(f"renamed {len(renames)} old clip(s); Telegram captions fixed: {fixed}")
+        except Exception as ex:
+            log(f"Telegram caption fix failed: {type(ex).__name__}")
+        save_state(state)
+
+
 # --------------------------------------------------------------------------- process
 def process_one(entry: dict, item: dict, dbx) -> None:
+    title = display_title(entry, item)  # translate first: no Chinese titles anywhere
     work = Path(tempfile.mkdtemp(prefix=f"bn{entry['id']}_"))
     try:
         log(f"[{tag(entry)}] downloading")
@@ -472,7 +625,7 @@ def process_one(entry: dict, item: dict, dbx) -> None:
             if video.stat().st_size > 2000 * 1024 * 1024:
                 link = dropbox_link(dbx, item["folder"])
             thumb = make_tg_thumb(video, cover, work)
-            asyncio.run(tg_send_video(video, entry["title"], thumb, meta, link))
+            item["tg_msg_id"] = asyncio.run(tg_send_video(video, title, thumb, meta, link))
             item["telegram_done"] = True
             log(f"[{tag(entry)}] Telegram ok")
     finally:
@@ -501,6 +654,20 @@ def cmd_scan() -> None:
                 f.write("has_work=false\n")
         sys.exit(2)
 
+    if any(it.get("status") == "done" and not it.get("display") for it in state["items"].values()):
+        migrate_old_titles(state)
+    videos = state.setdefault("videos", {})
+    batch: dict = {}
+    for e in list(todo):
+        key = e.get("video_key") or ""
+        other = videos.get(key) or batch.get(key)
+        if key and not other:
+            batch[key] = e["id"]
+        if other and other != e["id"]:  # same original video, already saved from another post
+            state["items"][e["id"]] = {"status": "duplicate", "title": e["title"], "same_as": other,
+                                       "posted": e.get("posted", "")}
+            todo.remove(e)
+            log(f"[{tag(e)}] duplicate of an already saved video - skipped")
     no_video = [e for e in todo if not e.get("source")]
     for e in no_video:  # liked posts without a video: remember and skip
         state["items"][e["id"]] = {"status": "skipped", "title": e["title"]}
@@ -538,6 +705,10 @@ def cmd_process() -> None:
         try:
             process_one(entry, item, dbx)
             item["status"] = "done"
+            item["saved_at"] = time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 7 * 3600))
+            item["posted"] = entry.get("posted", "")
+            if entry.get("video_key"):
+                state.setdefault("videos", {})[entry["video_key"]] = entry["id"]
             item.pop("entry", None)
             item.pop("error", None)
         except Exception as e:
@@ -547,7 +718,8 @@ def cmd_process() -> None:
             log(f"[{tag(entry)}] FAILED ({item['tries']}/{MAX_TRIES}): {e}")
             if item["tries"] >= MAX_TRIES:
                 asyncio.run(tg_notify(f"❌ bad.news saver: không lưu được clip sau {MAX_TRIES} lần thử\n"
-                                      f"{entry['title']}\n{entry['page']}\nLỗi: {item['error']}"))
+                                      f"{item.get('display') or entry['title']}\n{entry['page']}\n"
+                                      f"Lỗi: {item['error']}"))
         save_state(state)  # after every clip, so progress survives a crash
 
 

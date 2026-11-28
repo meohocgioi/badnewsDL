@@ -4,8 +4,10 @@ Mỗi 15 phút tool tự kiểm tra trang **https://bad.news/user/liked/username
 Có clip mới được bấm thích thì tool:
 
 1. Tải clip về (chất lượng cao nhất, ghép thành `.mp4`).
-2. Lưu vào **Dropbox**: thư mục tên = tiêu đề clip, bên trong có `<tiêu đề>.mp4` và `cover.jpg`.
-3. Gửi vào **Telegram › Saved Messages** của bạn, caption = tiêu đề clip.
+2. Dịch tiêu đề sang **tiếng Anh** và thêm ngày clip được đăng trên bad.news, ví dụ
+   `Everyone must be curious about ... - 2026-11-26`.
+3. Lưu vào **Dropbox**: thư mục tên = tiêu đề đó, bên trong có `<tiêu đề>.mp4` và `cover.jpg`.
+4. Gửi vào **Telegram › Saved Messages** của bạn, caption = tiêu đề đó.
 
 Chạy hoàn toàn trên GitHub Actions: không cần VPS, không cần bật máy.
 
@@ -47,6 +49,11 @@ Từ đó trở đi, tool tự chạy mỗi 15 phút.
 ---
 
 ## Ghi chú
+- **Không tải trùng:** mọi clip đã xử lý được nhớ vĩnh viễn (kể cả khi bạn bỏ thích rồi thích lại).
+  Cùng một video gốc nhưng đăng ở bài khác trên bad.news cũng bị bỏ qua.
+- **Nhật ký:** file `log.csv` trong Dropbox (mở bằng Excel): ngày lưu, ngày đăng, tiêu đề tiếng Anh,
+  tiêu đề gốc, trạng thái, link bad.news, thư mục Dropbox.
+  Đừng xoá `_badnewsDL_state.json` — đó là "trí nhớ" của tool; xoá đi thì tool sẽ tải lại các clip đang trong mục likes.
 - **Lần chạy đầu tiên** sẽ lưu tất cả clip đang có trong mục likes. Từ lần sau chỉ lưu clip mới.
 - Clip trùng tiêu đề sẽ được lưu vào thư mục `<tiêu đề> [mã clip]`.
 - Clip lớn hơn 2 GB (4 GB nếu có Telegram Premium) vượt giới hạn của Telegram. Khi đó Saved Messages chỉ nhận tiêu đề kèm link Dropbox.
