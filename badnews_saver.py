@@ -183,7 +183,8 @@ def download_video(entry: dict, workdir: Path) -> Path:
         "retries": 10,
         "fragment_retries": 10,
         "concurrent_fragment_downloads": 8,
-        "http_headers": {"User-Agent": UA, "Referer": "https://bad.news/"},
+        # no bad.news Referer: video.twimg.com answers 403 to it
+        "http_headers": {"User-Agent": UA},
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.download([entry["source"]])
