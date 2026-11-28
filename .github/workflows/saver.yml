@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "*/15 * * * *"   # every 15 minutes (GitHub may delay a few minutes)
   workflow_dispatch:          # "Run workflow" button = scan right now
+    inputs:
+      debug:
+        description: "Chỉ chạy kiểm tra kết nối (debug)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,8 +40,15 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
 
+      - name: Debug connectivity
+        if: inputs.debug
+        run: |
+          pip install -q -r requirements-scan.txt
+          python badnews_saver.py debug
+
       - name: Scan liked page
         id: scan
+        if: ${{ !inputs.debug }}
         run: |
           pip install -q -r requirements-scan.txt
           python badnews_saver.py scan

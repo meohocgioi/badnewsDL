@@ -449,6 +449,34 @@ def cmd_process() -> None:
         save_state(state)  # after every clip, so progress survives a crash
 
 
+def cmd_debug() -> None:
+    """Try fetching one clip playlist in several ways; print only status codes."""
+    from curl_cffi import requests as creq
+
+    entries = [e for e in parse_liked_page(fetch_html(LIKED_URL)) if e.get("source")]
+    u = entries[0]["source"]
+    variants = {
+        "chrome_noref": dict(impersonate="chrome"),
+        "chrome_ref_badnews": dict(impersonate="chrome", headers={"Referer": "https://bad.news/"}),
+        "chrome_ref_x": dict(impersonate="chrome", headers={"Referer": "https://x.com/", "Origin": "https://x.com"}),
+        "safari_noref": dict(impersonate="safari"),
+        "no_tag_param": dict(impersonate="chrome", _url=u.split("?")[0]),
+    }
+    for name, kw in variants.items():
+        url = kw.pop("_url", u)
+        try:
+            r = creq.get(url, timeout=20, **kw)
+            log(f"{name}: HTTP {r.status_code} {r.headers.get('content-type')} {r.text[:7]!r}")
+        except Exception as e:
+            log(f"{name}: {type(e).__name__}")
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": UA}), timeout=20) as r:
+            log(f"urllib: HTTP {r.status}")
+    except Exception as e:
+        log(f"urllib: {e}")
+
+
 def cmd_parse_test(path: str) -> None:
     for e in parse_liked_page(Path(path).read_text("utf-8")):
         print(json.dumps(e, ensure_ascii=False))
@@ -456,7 +484,7 @@ def cmd_parse_test(path: str) -> None:
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "scan"
-    commands = {"scan": cmd_scan, "process": cmd_process}
+    commands = {"scan": cmd_scan, "process": cmd_process, "debug": cmd_debug}
     if cmd == "parse-test":
         cmd_parse_test(sys.argv[2])
     elif cmd in commands:
