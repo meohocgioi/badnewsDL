@@ -3,7 +3,7 @@ name: bad.news saver
 on:
   schedule:
     - cron: "7,22,37,52 * * * *"   # every 15 minutes, off the busy :00/:15 marks
-  workflow_dispatch:          # "Run workflow" button = scan right now
+  workflow_dispatch:          # "Run workflow" button = scan right now ok
     inputs:
       debug:
         description: "Chỉ chạy kiểm tra kết nối (debug)"
