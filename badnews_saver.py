@@ -646,7 +646,7 @@ def cmd_scan() -> None:
         log(f"BLOCKED by bad.news bot check ({e})")
         if not state.get("blocked"):
             asyncio.run(tg_notify("⚠️ bad.news saver: bị bad.news (Cloudflare) chặn khi quét trang likes. "
-                                  "Tool sẽ tự thử lại mỗi 15 phút."))
+                                  "Tool sẽ tự thử lại ở lượt quét sau."))
         state["blocked"] = True
         save_state(state)
         if out:

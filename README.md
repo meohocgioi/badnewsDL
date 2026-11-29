@@ -1,6 +1,6 @@
 # bad.news saver
 
-Mỗi 15 phút tool tự kiểm tra trang **https://bad.news/user/liked/username-meohocgioi**.
+Mỗi ngày một lần (08:41 sáng giờ Việt Nam) tool tự kiểm tra trang **https://bad.news/user/liked/username-meohocgioi**.
 Có clip mới được bấm thích thì tool:
 
 1. Tải clip về (chất lượng cao nhất, ghép thành `.mp4`).
@@ -9,7 +9,10 @@ Có clip mới được bấm thích thì tool:
 3. Lưu vào **Dropbox**: thư mục tên = tiêu đề đó, bên trong có `<tiêu đề>.mp4` và `cover.jpg`.
 4. Gửi vào **Telegram › Saved Messages** của bạn, caption = tiêu đề đó.
 
-Chạy hoàn toàn trên GitHub Actions: không cần VPS, không cần bật máy.
+Chạy trên GitHub Actions: không cần VPS, không cần bật máy.
+Việc hẹn giờ do Cloudflare Worker `badnews-trigger` đảm nhận (lịch tự động của GitHub bỏ gần hết các lượt với repo này):
+mỗi ngày Worker gọi GitHub chạy workflow, giống như bấm **Run workflow**. Mã của Worker lưu ở `cloudflare/trigger-worker.js`.
+Nếu tool ngừng tự chạy: token `GH_TOKEN` trong Worker có thể đã hết hạn hoặc bị xoá, tạo token mới rồi dán lại.
 
 ---
 
@@ -44,7 +47,7 @@ Thêm xong thì **xoá file `github_secrets.txt`**.
 
 ### Bước 5: Chạy thử
 Vào tab **Actions**, chọn **bad.news saver**, bấm **Run workflow**.
-Từ đó trở đi, tool tự chạy mỗi 15 phút.
+Từ đó trở đi, tool tự chạy mỗi ngày lúc 08:41; muốn lưu ngay thì bấm **Run workflow**.
 
 ---
 

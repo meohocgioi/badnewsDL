@@ -1,9 +1,9 @@
 name: bad.news saver
 
 on:
-  schedule:
-    - cron: "7,22,37,52 * * * *"   # every 15 minutes, off the busy :00/:15 marks
-  workflow_dispatch:          # "Run workflow" button = scan right now ok
+  # Started once a day (08:41 Vietnam time) by the Cloudflare Worker "badnews-trigger",
+  # because GitHub's own scheduler skipped almost every slot for this repo.
+  workflow_dispatch:          # also the "Run workflow" button = scan right now
     inputs:
       debug:
         description: "Chỉ chạy kiểm tra kết nối (debug)"
@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  actions: write              # keep-alive: stop GitHub disabling the schedule
 
 concurrency:
   group: badnews-saver
@@ -65,13 +64,3 @@ jobs:
         run: |
           pip install -q -r requirements.txt
           python badnews_saver.py process
-
-      - name: Keep schedule alive
-        if: always() && github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # GitHub turns off schedules after 60 days without repo activity; re-enable once a day
-          if [ "$(date -u +%H%M)" -lt 0015 ]; then
-            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/saver.yml/enable" || true
-          fi
